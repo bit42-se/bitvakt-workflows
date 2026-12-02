@@ -1,0 +1,107 @@
+name: bitVakt nightly build
+description: >-
+  Send a build's SBOM to bitVakt as the project's nightly build: the development branch as of today, which shows
+  which CVEs exposed in your releases are already fixed.
+
+inputs:
+  project:
+    description: The project in bitVakt, as in its address, "<organization>/<project>".
+    required: true
+  flavor:
+    description: >-
+      The flavor this build is: a Buildroot defconfig without "_defconfig", a Yocto image. Use the names your
+      releases are registered under, since a nightly build answers for the releases of its own flavor.
+    required: false
+    default: ""
+  sbom:
+    description: >-
+      The SBOM the build wrote: Buildroot's CycloneDX (output/cyclonedx-sbom.json), or Yocto's SPDX (.spdx.json,
+      or the image's .spdx.tar.zst).
+    required: true
+  objects:
+    description: >-
+      Optional. The build's output directory (output/build in Buildroot, the build directory in Yocto), or a file
+      with one path per line. The paths of the object files under it are sent as the build's object list, which
+      tells bitVakt what the build compiled, and so which CVEs are in code it never built. Only paths are sent,
+      never a file.
+    required: false
+    default: ""
+  exclude:
+    description: >-
+      Optional. Paths to leave out of the object list, one per line: an object file whose path contains one of
+      them is not sent. For the directories of your own code, when their file names are not to leave the build.
+    required: false
+    default: ""
+  key:
+    description: The project's pipeline key, from its settings page in bitVakt. Keep it in a secret.
+    required: true
+  server:
+    description: The bitVakt server.
+    required: false
+    default: https://bitvakt.com
+  fail-on-error:
+    description: Fail the step when the nightly build could not be sent. By default it warns and passes.
+    required: false
+    default: "false"
+
+outputs:
+  kept:
+    description: '"true" when bitVakt already had today''s nightly build of this flavor and kept it.'
+    value: ${{ steps.send.outputs.kept }}
+
+runs:
+  using: composite
+  steps:
+    # All of it is here to be read: two requests with curl, and nothing else is sent.
+    - id: send
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        FLAVOR: ${{ inputs.flavor }}
+        SBOM: ${{ inputs.sbom }}
+        OBJECTS: ${{ inputs.objects }}
+        EXCLUDE: ${{ inputs.exclude }}
+        KEY: ${{ inputs.key }}
+        SERVER: ${{ inputs.server }}
+        STRICT: ${{ inputs.fail-on-error }}
+      run: |
+        # A nightly build is a courtesy to the people reading CVEs, not a gate: what goes wrong is a warning, and
+        # the build this rides on fails for it only when asked to.
+        stop() {
+          if [ "$STRICT" = true ]; then echo "::error::bitVakt nightly build not sent: $1"; exit 1; fi
+          echo "::warning::bitVakt nightly build not sent: $1"; exit 0
+        }
+        # One request: the body, then its status on a line of its own.
+        send() { curl -sS --max-time 120 -w '\n%{http_code}' -H "Authorization: Bearer $KEY" -T "$1" "$2"; }
+
+        [ -n "$KEY" ] || stop "no API key; a build from a fork has no secrets, which is as it should be"
+        [ -f "$SBOM" ] || stop "no SBOM at $SBOM"
+
+        # The nightly build has an address of its own, by project and flavor; "_" stands for a build with no flavor.
+        at="${SERVER%/}/api/v1/projects/$PROJECT/builds/nightly/${FLAVOR:-_}"
+        why() { printf %s "$1" | sed -n 's/.*"error":"\(.*\)","code".*/\1/p' | sed 's/\\"/"/g'; }
+
+        # The SBOM goes as the build wrote it, CycloneDX or SPDX: the server tells which.
+        answer=$(send "$SBOM" "$at") || stop "could not reach $SERVER"
+        status=${answer##*$'\n'} body=${answer%$'\n'*}
+        case $status in 200|201) ;; *) stop "$status $(why "$body")" ;; esac
+
+        # The server keeps a flavor's first nightly build of a day (UTC) and answers the rest with it.
+        if [ "$status" = 200 ]; then
+          echo "kept=true" >> "$GITHUB_OUTPUT"
+          echo "bitVakt already has today's nightly build of $PROJECT ${FLAVOR:-}; this one is not sent."
+          exit 0
+        fi
+        echo "kept=false" >> "$GITHUB_OUTPUT"
+        echo "bitVakt has the nightly build of $PROJECT ${FLAVOR:-}: ${SERVER%/}/$PROJECT?v=nightly"
+
+        # The object list: the paths of the object files the build produced, less what is excluded.
+        [ -n "$OBJECTS" ] || exit 0
+        list=$(mktemp) skip=$(mktemp)
+        printf '%s\n' "$EXCLUDE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d' > "$skip"
+        if [ -d "$OBJECTS" ]; then find "$OBJECTS" -name '*.o'; else cat "$OBJECTS"; fi |
+          if [ -s "$skip" ]; then grep -vFf "$skip" || true; else cat; fi > "$list"
+        answer=$(send "$list" "$at/objects") || stop "the object list: could not reach $SERVER"
+        status=${answer##*$'\n'} body=${answer%$'\n'*}
+        case $status in 200) echo "and its object list." ;;
+          *) stop "the object list: $status $(why "$body")" ;; esac

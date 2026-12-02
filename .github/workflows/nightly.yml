@@ -1,0 +1,65 @@
+# The nightly action as a workflow to call, for a pipeline that would rather add a job than a step. The job runs on
+# a runner of its own, so the build hands it the SBOM as an artifact:
+#
+#   jobs:
+#     build:
+#       ...
+#       - uses: actions/upload-artifact@v4
+#         with: { name: sbom-x86_64, path: output/cyclonedx-sbom.json }
+#     bitvakt:
+#       needs: build
+#       if: github.ref == 'refs/heads/main'
+#       uses: bit42-se/bitvakt-workflows/.github/workflows/nightly.yml@v1
+#       with: { project: acme/router, flavor: x86_64, artifact: sbom-x86_64, sbom: cyclonedx-sbom.json }
+#       secrets: { BITVAKT_KEY: "${{ secrets.BITVAKT_KEY }}" }
+#
+# The step (nightly/action.yml) does the same inside the build's own job, with no artifact, and can send the
+# object list from the tree, which this cannot.
+name: bitVakt nightly build
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: The project in bitVakt, "<organization>/<project>".
+        required: true
+        type: string
+      flavor:
+        description: The flavor this build is, as your releases are registered.
+        required: false
+        type: string
+        default: ""
+      artifact:
+        description: The name of the artifact the build uploaded the SBOM in.
+        required: true
+        type: string
+      sbom:
+        description: The SBOM's path inside that artifact.
+        required: true
+        type: string
+      server:
+        required: false
+        type: string
+        default: https://bitvakt.com
+    secrets:
+      BITVAKT_KEY:
+        description: The project's pipeline key, from its settings page in bitVakt.
+        required: true
+
+permissions: {}
+
+jobs:
+  send:
+    name: Send the nightly build to bitVakt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+      - uses: bit42-se/bitvakt-workflows/nightly@v1
+        with:
+          project: ${{ inputs.project }}
+          flavor: ${{ inputs.flavor }}
+          sbom: ${{ inputs.sbom }}
+          key: ${{ secrets.BITVAKT_KEY }}
+          server: ${{ inputs.server }}
