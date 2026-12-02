@@ -1,6 +1,8 @@
 bitVakt workflows
 =================
 
+[![bitVakt: CVEs tracked](badge.svg)](https://bitvakt.com)
+
 GitHub Actions for [bitVakt](https://bitvakt.com), which tells you which CVEs
 can reach the product you build.
 
@@ -127,3 +129,17 @@ curl -T output/cyclonedx-sbom.json -H "Authorization: Bearer $BITVAKT_KEY" \
 find output/build -name '*.o' | curl -T - -H "Authorization: Bearer $BITVAKT_KEY" \
   https://bitvakt.com/api/v1/projects/acme/router/builds/nightly/x86_64/objects
 ```
+
+
+The badge
+---------
+
+A project whose CVEs are tracked in bitVakt can say so in its README.  The
+image is served from this repository, and the link goes to the project's own
+page in bitVakt:
+
+```markdown
+[![bitVakt: CVEs tracked](https://raw.githubusercontent.com/bit42-se/bitvakt-workflows/main/badge.svg)](https://bitvakt.com/acme/router)
+```
+
+For a project that is not public, link to <https://bitvakt.com> instead.
